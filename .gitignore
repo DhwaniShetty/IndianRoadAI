@@ -1,0 +1,21 @@
+# Python virtual environments
+.venv/
+.venv7/
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Dataset
+IDD_Detection/
+idd-detection/
+data/
+datasets/
+
+# Editor files
+.vscode/
+
+# Temporary files
+*.tmp
+.DS_Store
