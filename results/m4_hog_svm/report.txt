@@ -1,0 +1,24 @@
+HOG + Linear SVM baseline (patch classification, IDD)
+Train patches: {'car': 3000, 'motorcycle': 3000, 'person': 3000, 'autorickshaw': 3000, 'background': 3000}
+Test patches:  {'car': 1000, 'motorcycle': 1000, 'person': 1000, 'autorickshaw': 1000, 'background': 1000}
+HOG features per patch: 1764
+Training time: 55.2 s
+Speed (HOG + SVM): 0.85 ms per patch
+
+Accuracy: 0.683
+
+              precision    recall  f1-score   support
+
+         car      0.686     0.625     0.654      1000
+  motorcycle      0.626     0.563     0.593      1000
+      person      0.685     0.706     0.695      1000
+autorickshaw      0.743     0.758     0.750      1000
+  background      0.669     0.762     0.712      1000
+
+    accuracy                          0.683      5000
+   macro avg      0.682     0.683     0.681      5000
+weighted avg      0.682     0.683     0.681      5000
+
+Note: this classifies already-cropped patches. It does not find objects in a full
+frame; doing that with sliding windows needs thousands of patches per frame, which
+is the main reason a deep detector (YOLO) is used for the real pipeline.
