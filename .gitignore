@@ -13,6 +13,12 @@ idd-detection/
 data/
 datasets/
 
+# Training runs, large outputs
+runs/
+results/**/*.mp4
+*.tar
+*.pt
+
 # Editor files
 .vscode/
 
