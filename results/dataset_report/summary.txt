@@ -1,0 +1,34 @@
+IDD dataset report (after cleaning, YOLO format)
+
+Images: 41,794   Objects: 507,202   Classes: 12
+Split (images): train 28,918, val 2,651, test 10,225
+
+Objects per class (all splits) and share of images containing it:
+  motorcycle          103,521  ( 20.4% of objects, in  67.5% of images)
+  rider                97,517  ( 19.2% of objects, in  60.3% of images)
+  car                  90,503  ( 17.8% of objects, in  62.2% of images)
+  person               88,354  ( 17.4% of objects, in  52.0% of images)
+  autorickshaw         32,280  (  6.4% of objects, in  34.4% of images)
+  truck                27,836  (  5.5% of objects, in  37.5% of images)
+  vehicle fallback     21,262  (  4.2% of objects, in  27.5% of images)
+  bus                  18,745  (  3.7% of objects, in  25.7% of images)
+  traffic sign         14,163  (  2.8% of objects, in  19.0% of images)
+  animal                6,197  (  1.2% of objects, in   5.0% of images)
+  traffic light         3,688  (  0.7% of objects, in   4.1% of images)
+  bicycle               3,136  (  0.6% of objects, in   6.5% of images)
+
+Scene crowding:
+  Average objects per image: 12.1  (median 7, max 125)
+  Crowded images (> 30 objects): 4,600 (11.0%)
+  Small objects (< 32 px, sample of 3,000 images): 43.0%
+
+Indian road scenario statistics:
+  Two-wheelers + riders (motorcycle, bicycle, rider): 40.3% of all objects
+  Vulnerable road users (person, rider, bicycle, animal): 38.5% of all objects
+  Images with an autorickshaw: 34.4%
+  Images with an animal on/near the road: 5.0%
+  Images with a pedestrian: 52.0%
+  'vehicle fallback' (unusual vehicles: tractors, carts, ...): 4.2% of objects
+
+Class imbalance:
+  Largest class motorcycle (103,521) vs smallest bicycle (3,136): 33x
