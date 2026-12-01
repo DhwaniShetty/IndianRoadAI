@@ -47,6 +47,7 @@ class LaneRisk(RiskEstimator):
         self.lane_bottom, self.lane_top, self.horizon = lane_bottom, lane_top, horizon
         self.shift, self.min_age = shift, min_age
         self.seen, self.frame = {}, 0
+        self.path_mask, self.path_poly, self.path_scale = None, None, 1.0   # road-following path
 
     def lane_at(self, y):
         top = self.horizon * self.h
@@ -56,6 +57,14 @@ class LaneRisk(RiskEstimator):
         return cx - half, cx + half
 
     def in_corridor(self, x1, y1, x2, y2):
+        if self.path_mask is not None:                 # road-following path from segmentation
+            k = self.path_scale
+            pm = self.path_mask
+            yy = min(pm.shape[0] - 1, max(0, int(y2 * k) - 2))
+            xa, xb = max(0, int(x1 * k)), min(pm.shape[1], int(x2 * k) + 1)
+            if xb <= xa:
+                return False
+            return pm[yy, xa:xb].mean() >= 0.3       # >= 30% of the box's bottom edge on the path
         if y2 < self.horizon * self.h:
             return False
         l, r = self.lane_at(y2)
@@ -98,10 +107,13 @@ def draw_lane(frame, objs, decision, risk, est):
     h, w = frame.shape[:2]
     k = w / 1280.0
     th = max(1, round(2 * k))
-    top, bot = int(est.horizon * h), h - 1
-    lt, rt = est.lane_at(top)
-    lb, rb = est.lane_at(bot)
-    poly = np.array([[lb, bot], [lt, top], [rt, top], [rb, bot]], np.int32)
+    if est.path_poly is not None:
+        poly = (est.path_poly / est.path_scale).astype(np.int32)
+    else:
+        top, bot = int(est.horizon * h), h - 1
+        lt, rt = est.lane_at(top)
+        lb, rb = est.lane_at(bot)
+        poly = np.array([[lb, bot], [lt, top], [rt, top], [rb, bot]], np.int32)
     over = frame.copy()
     cv2.fillPoly(over, [poly], (255, 200, 80))
     cv2.addWeighted(over, 0.18, frame, 0.82, 0, frame)
@@ -278,6 +290,9 @@ def main():
     ap.add_argument("--lane-top", type=float, default=0.02, help="lane half-width at horizon")
     ap.add_argument("--horizon", type=float, default=0.45, help="horizon height (x image height)")
     ap.add_argument("--shift", type=float, default=0.0, help="move lane: -0.05 = left, +0.05 = right")
+    ap.add_argument("--road-seg", action="store_true", help="road-following path from SegFormer road segmentation")
+    ap.add_argument("--seg-model", default="nvidia/segformer-b0-finetuned-cityscapes-1024-1024")
+    ap.add_argument("--seg-every", type=int, default=2, help="segment every Nth frame (reuse in between)")
     ap.add_argument("--no-free-space", action="store_true", help="turn off the class-agnostic wall/obstacle TTC")
     ap.add_argument("--free-high", type=float, default=1.0, help="free-space TTC (s) for HIGH risk")
     ap.add_argument("--free-med", type=float, default=2.0, help="free-space TTC (s) for MEDIUM risk")
@@ -306,6 +321,12 @@ def main():
     fs_h = round(H * fs_w / W)
     fspace = None if args.no_free_space else FreeSpaceTTC(fs_w, fs_h, fps, horizon=args.horizon)
     free_counts = Counter()
+    seg = None
+    if args.road_seg:
+        from road_path import RoadSegmenter, ego_path
+        seg = RoadSegmenter(args.seg_model)
+        est.path_scale = DISP_W / W
+    path_found = 0
     ticks = deque(maxlen=30)
     decisions, first_recs, writer = Counter(), Counter(), None
     if not args.no_window:
@@ -331,6 +352,11 @@ def main():
                   "MEDIUM" if ft is not None and ft < args.free_med else "LOW")
             free = (ft, fr)
             free_counts[fr] += 1
+        if seg is not None:
+            if n % args.seg_every == 0:
+                small = cv2.resize(r.orig_img, (DISP_W, round(H * DISP_W / W)), interpolation=cv2.INTER_AREA)
+                est.path_poly, est.path_mask = ego_path(seg.road_mask(small))
+            path_found += est.path_poly is not None
         decision, risk, objs, raw = est.step(n / fps, dets, free[1] if free else "LOW")
         recs, top = recommend(objs, risk, est, free)
         decisions[decision] += 1
@@ -385,6 +411,8 @@ def main():
     lines = [f"Video: {src.name}  ({W}x{H}, {fps:.0f} fps, {frames} frames)",
              f"Model: {args.model}", "Decisions:"]
     lines += [f"  {k:15s} {v:6d} ({v / frames:.1%})" for k, v in decisions.most_common()]
+    if seg is not None:
+        lines += [f"Road-following path found in {path_found / frames:.0%} of frames (trapezoid used otherwise)"]
     if free_counts:
         lines += ["Free-space (any obstacle) risk frames: " +
                   "  ".join(f"{k} {free_counts[k]}" for k in ("HIGH", "MEDIUM", "LOW"))]
