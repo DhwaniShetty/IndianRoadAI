@@ -14,12 +14,14 @@ A camera-based system that watches road video from a car and:
 1. **Detects** road users: cars, buses, trucks, autorickshaws, motorcycles, riders, pedestrians, animals, traffic signs and lights
 2. **Tracks** each object across frames
 3. **Estimates risk** from approximate distance, Time-to-Collision (TTC) and object type
-4. **Decides**: Low / Medium / High risk → **Maintain Speed / Slow Down / Stop**
+4. **Decides**: Low / Medium / High risk → **Maintain Speed / Slow Down / Stop**, with the reason and driver recommendations in a live panel
+5. **Follows the road**: a driving path from road segmentation that bends with the road
+6. **Sees obstacles with no class** (walls, pillars, barriers) through optical-flow time-to-contact
 
 Everything is trained and tested for **Indian roads**: dense mixed traffic, two-wheelers, autorickshaws, animals, pedestrians crossing anywhere, and roads without lane markings.
 
 ```
-Camera frame → Detection (YOLO) → Tracking (ByteTrack) → Risk (distance + TTC + type) → Decision
+Camera frame → Detection (YOLO11-s, 960 px) → Tracking (ByteTrack) → Road path (SegFormer) + free-space TTC → Risk → Decision + recommendations
 ```
 
 ---
@@ -31,11 +33,11 @@ Camera frame → Detection (YOLO) → Tracking (ByteTrack) → Risk (distance + 
 | 1 | Dataset understanding & preparation | ✅ Done |
 | 2 | Preprocessing (Python, NumPy, Pandas, OpenCV) | ✅ Done |
 | 3 | PyTorch & GPU environment (RTX 3060) | ✅ Done |
-| 4 | Object detection model | 🔄 ML baseline done, YOLO training in progress |
-| 5 | Evaluation & error analysis | ⏳ Code ready |
-| 6 | Object tracking & risk estimation | ⏳ Code ready |
-| 7 | Risk-aware decision-making | ⏳ Code ready, tuning pending |
-| 8 | Integration, benchmarking & documentation | ⏳ Pending |
+| 4 | Object detection model | ✅ Done (HOG+SVM baseline, 3 YOLO models) |
+| 5 | Evaluation & error analysis | ✅ Done (IDD test + hand-labelled college frames) |
+| 6 | Object tracking & risk estimation | ✅ Done |
+| 7 | Risk-aware decision-making | ✅ Done (live panel, road-following path, free-space TTC) |
+| 8 | Integration, benchmarking & documentation | 🔄 Final report and benchmarks |
 
 ---
 
@@ -88,9 +90,36 @@ Patch classification on IDD (car, motorcycle, person, autorickshaw, background),
 This only classifies already-cropped patches. Finding objects in a full frame with sliding windows needs roughly 15,000–20,000 windows (over 10 s per frame), which is why a deep detector (YOLO) is used for the real pipeline.
 Details: [`results/m4_hog_svm/`](results/m4_hog_svm/)
 
-### Deep learning: YOLO11 on IDD
+### Deep learning: YOLO11 on IDD and on college dashcam frames
 
-*In progress. Results will be added here.*
+| Model | Params | IDD test mAP@50 | College mAP@50 (79 hand-labelled frames) |
+|---|---|---|---|
+| YOLO11-s, 640 px | 9.4 M | 0.495 | 0.266 |
+| YOLO11-m, 640 px | 20.0 M | 0.548 | 0.325 |
+| **YOLO11-s, 960 px** | 9.4 M | **0.576** | **0.377** |
+| YOLO11-s, 960 px + fine-tune on 195 verified college frames | 9.4 M | – | 0.340 |
+
+Higher resolution beats a bigger model on Indian roads, where many objects are small and far. Autorickshaw: 0.78 on IDD, 0.82 on college frames. Fine-tuning on labels that mostly copied the model's own output gave no gain.
+
+### Beyond boxes
+
+| Same 2.5-min city clip | Maintain | Slow down | Stop | Stop episodes |
+|---|---|---|---|---|
+| Fixed trapezoid corridor | 7.2% | 59.5% | 33.3% | 53 |
+| **Road-following path** | 46.7% | 49.2% | **4.1%** | 11 |
+
+Free-space time-to-contact (no class needed): 1.1 s facing a wall in an underground car park, 4.5 s in an open aisle; exact on synthetic zooms.
+
+### Environments
+
+| Environment | Maintain | Slow | Stop |
+|---|---|---|---|
+| Highway (college dashcam, 4K) | 95.4% | 2.3% | 2.3% |
+| Underground car park (own) | 77.8% | 17.0% | 5.1% |
+| City drive, 9 min (own) | 27.9% | 49.1% | 23.0% |
+| Chennai city (YouTube CC) | 19.1% | 42.6% | 38.3% |
+
+(trapezoid corridor; re-run with the road-following path in progress)
 
 ---
 
@@ -120,7 +149,13 @@ IndianRoadAI/
 │   ├── m5_evaluate.py                mAP / P / R per class + error analysis (size, crowding, worst images)
 │   └── extract_frames.py             college road video → frames for labeling (CVAT)
 ├── Milestones 6 + 7: tracking, risk, decision
-│   └── m6_track_risk.py              ByteTrack + distance + TTC + Low/Medium/High → action
+│   ├── m6_track_risk.py              ByteTrack + distance + TTC + Low/Medium/High → action
+│   ├── live_risk.py                  live panel: decision, reasons, recommendations, risk timeline
+│   ├── road_path.py                  SegFormer road mask → road-following ego path
+│   ├── free_ttc.py                   class-agnostic time-to-contact (optical flow expansion)
+│   ├── stop_audit.py                 sample stop episodes and score them real / false alarm
+│   ├── prepare_finetune.py           college frames (CVAT) + IDD slice → fine-tune set
+│   └── gps_speed.py                  NMEA GPS → speed profile and route
 └── results/                          reports and charts
 ```
 
@@ -164,6 +199,25 @@ python m5_evaluate.py --weights runs/idd_s640/weights/best.pt --out results/m5_s
 python m6_track_risk.py --model runs/idd_s640/weights/best.pt --source road.mp4 --out results/m6 --device 0
 ```
 
+**6. Live risk panel with the road-following path** (main demo)
+```bash
+pip install transformers   # once, for SegFormer
+python live_risk.py --source road.mp4 --model runs/idd_s960/weights/best.pt --imgsz 960 --road-seg
+# --no-window to only save results/live_risk/<clip>_live.mp4 ; SPACE pause, S screenshot, Q quit
+```
+
+**7. Free-space time-to-contact alone**
+```bash
+python free_ttc.py --selftest
+python free_ttc.py --source parking.mp4
+```
+
+**8. Audit stop alerts**
+```bash
+python stop_audit.py --video results/live_risk/road_live.mp4 --name roadpath
+python stop_audit.py --score results/stop_audit/roadpath_episodes.csv --marks "1y 2n 3y"
+```
+
 ---
 
 ## Risk logic (Milestones 6–7)
@@ -172,8 +226,9 @@ python m6_track_risk.py --model runs/idd_s640/weights/best.pt --source road.mp4 
 |---|---|
 | Distance | Pinhole camera model: `d = f × real_height / box_height` (single camera, approximate) |
 | TTC | From how fast an object's box grows: `TTC = h / (dh/dt)`, fitted over the last 10 frames |
-| Corridor | Only objects ahead of the vehicle count |
-| HIGH → STOP | TTC < 1.5 s or distance < 6 m |
+| Corridor | Only objects on the road-following path (or, as fallback, a perspective trapezoid) count; a track must be seen in 6 of the last 10 frames |
+| Free space | Optical-flow time-to-contact for any obstacle: HIGH < 1.0 s, MEDIUM < 2.0 s |
+| HIGH → STOP | TTC < 1.5 s or distance < 4 m |
 | MEDIUM → SLOW DOWN | TTC < 3 s or distance < 15 m |
 | LOW → MAINTAIN SPEED | otherwise |
 | Indian adaptation | Pedestrians, riders, bicycles and animals use 1.5× thresholds (more caution) |
@@ -201,3 +256,6 @@ All thresholds are command-line arguments, so they can be tuned and reported.
 - Lee (1976). *A theory of visual control of braking based on information about time-to-collision.* Perception.
 - Lefèvre, Vasquez & Laugier (2014). *A survey on motion prediction and risk assessment for intelligent vehicles.* ROBOMECH Journal.
 - Dalal & Triggs (2005). *Histograms of Oriented Gradients for Human Detection.* CVPR.
+- Xie et al. (2021). *SegFormer: Simple and Efficient Design for Semantic Segmentation with Transformers.* NeurIPS.
+- Cordts et al. (2016). *The Cityscapes Dataset for Semantic Urban Scene Understanding.* CVPR.
+- Lucas & Kanade (1981). *An Iterative Image Registration Technique with an Application to Stereo Vision.* IJCAI.

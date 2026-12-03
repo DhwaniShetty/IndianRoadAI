@@ -290,12 +290,15 @@ def main():
     ap.add_argument("--lane-top", type=float, default=0.02, help="lane half-width at horizon")
     ap.add_argument("--horizon", type=float, default=0.45, help="horizon height (x image height)")
     ap.add_argument("--shift", type=float, default=0.0, help="move lane: -0.05 = left, +0.05 = right")
+    ap.add_argument("--no-half", action="store_true", help="turn off FP16 on the GPU (FP16 is ~2x faster)")
     ap.add_argument("--road-seg", action="store_true", help="road-following path from SegFormer road segmentation")
     ap.add_argument("--seg-model", default="nvidia/segformer-b0-finetuned-cityscapes-1024-1024")
     ap.add_argument("--seg-every", type=int, default=2, help="segment every Nth frame (reuse in between)")
     ap.add_argument("--no-free-space", action="store_true", help="turn off the class-agnostic wall/obstacle TTC")
     ap.add_argument("--free-high", type=float, default=1.0, help="free-space TTC (s) for HIGH risk")
     ap.add_argument("--free-med", type=float, default=2.0, help="free-space TTC (s) for MEDIUM risk")
+    ap.add_argument("--free-drop", type=float, default=0.6,
+                    help="free-space alarm only if TTC < this x its recent normal (adapts to speed)")
     ap.add_argument("--min-age", type=int, default=6, help="detections in last 10 frames before an object counts")
     ap.add_argument("--no-window", action="store_true", help="only save the video (no display)")
     args = ap.parse_args()
@@ -321,6 +324,8 @@ def main():
     fs_h = round(H * fs_w / W)
     fspace = None if args.no_free_space else FreeSpaceTTC(fs_w, fs_h, fps, horizon=args.horizon)
     free_counts = Counter()
+    free_hist = deque(maxlen=max(30, int(10 * fps)))    # last 10 s of free-space TTC = the normal at this speed
+    free_win = deque(maxlen=max(5, int(0.5 * fps)))     # last 0.5 s of instant free-space levels (vote)
     seg = None
     if args.road_seg:
         from road_path import RoadSegmenter, ego_path
@@ -336,7 +341,8 @@ def main():
     n = -1
     for n, r in enumerate(model.track(source=str(src), stream=True, persist=True,
                                       tracker="bytetrack.yaml", conf=args.conf, imgsz=args.imgsz,
-                                      device=args.device, verbose=False)):
+                                      device=args.device, verbose=False,
+                                      half=(not args.no_half and str(args.device) != "cpu"))):
         ticks.append(time.time())
         dets = []
         if r.boxes is not None and r.boxes.id is not None:
@@ -348,8 +354,18 @@ def main():
             g = cv2.cvtColor(cv2.resize(r.orig_img, (fs_w, fs_h), interpolation=cv2.INTER_AREA),
                              cv2.COLOR_BGR2GRAY)
             ft, _ = fspace.step(g)
-            fr = ("HIGH" if ft is not None and ft < args.free_high else
-                  "MEDIUM" if ft is not None and ft < args.free_med else "LOW")
+            # alarm only when TTC falls well below its own recent normal (adapts to speed: the ground
+            # itself "expands" faster on a highway), and only when most of the last 0.5 s agree
+            base = float(np.median(free_hist)) if len(free_hist) >= free_hist.maxlen // 2 else None
+            sudden = ft is not None and base is not None and ft < args.free_drop * base
+            inst = ("HIGH" if sudden and ft < args.free_high else
+                    "MEDIUM" if sudden and ft < args.free_med else "LOW")
+            if ft is not None:
+                free_hist.append(min(ft, 10.0))
+            free_win.append(inst)
+            votes = Counter(free_win)
+            fr = ("HIGH" if votes["HIGH"] >= 0.4 * len(free_win) else
+                  "MEDIUM" if votes["HIGH"] + votes["MEDIUM"] >= 0.4 * len(free_win) else "LOW")
             free = (ft, fr)
             free_counts[fr] += 1
         if seg is not None:
